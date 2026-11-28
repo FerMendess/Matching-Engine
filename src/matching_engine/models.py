@@ -47,6 +47,15 @@ class Order:
         elif self.price is not None:
             raise ValueError("Market order must not specify a price.")
 
+    def format_created(self) -> str:
+        """Format the order creation confirmation message."""
+        if self.price is None:
+            raise ValueError("Cannot format creation message for an order without a price.")
+        return (
+            f"Order created: {self.side.value} {self.qty} "
+            f"@ {format_price(self.price)} {self.order_id}"
+        )
+
 
 @dataclass(frozen=True)
 class Trade:

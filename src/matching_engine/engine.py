@@ -89,6 +89,66 @@ class MatchingEngine:
         )
         return trades
 
+    def cancel_order(self, order_id: int) -> Order | None:
+        """Cancel a resting order by ID, removing it from the book if present."""
+        return self._book.remove_order(order_id)
+
+    def amend_order(
+        self,
+        order_id: int,
+        new_price: Decimal | int | str | None = None,
+        new_qty: int | None = None,
+    ) -> tuple[Order, list[Trade]]:
+        """Modify a resting order's price, quantity, or both.
+
+        Price changes and quantity increases lose time priority (re-queued at the
+        back of the target price level and matched if crossing the spread).
+        Quantity reductions at the same price preserve time priority.
+        """
+        if new_price is None and new_qty is None:
+            raise ValueError("At least one of new_price or new_qty must be provided.")
+
+        order = self._book.get_order(order_id)
+        if order is None:
+            raise KeyError(f"Order {order_id} not found.")
+        if order.price is None:
+            raise ValueError(f"Order {order_id} has no price and cannot be amended.")
+
+        target_price = order.price
+        if new_price is not None:
+            target_price = _to_decimal(new_price)
+            if target_price <= Decimal("0"):
+                raise ValueError("Limit order price must be positive.")
+
+        target_qty = order.qty
+        if new_qty is not None:
+            if new_qty <= 0:
+                raise ValueError("Order quantity must be positive.")
+            target_qty = new_qty
+
+        price_changed = target_price != order.price
+        qty_increased = target_qty > order.qty
+
+        if not price_changed and not qty_increased:
+            order.qty = target_qty
+            return order, []
+
+        self._book.remove_order(order_id)
+        order.price = target_price
+        order.timestamp = self._allocate_timestamp()
+
+        remaining_qty, trades = self._match(
+            incoming_side=order.side,
+            incoming_qty=target_qty,
+            limit_price=target_price,
+        )
+        order.qty = remaining_qty
+
+        if remaining_qty > 0:
+            self._book.add_order(order)
+
+        return order, trades
+
     def format_book(self) -> str:
         """Return a formatted text representation of the current order book."""
         return self._book.format_book()
