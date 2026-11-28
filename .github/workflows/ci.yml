@@ -7,8 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  quality-and-tests:
-    name: Lint, Type-check & Tests
+  lint:
+    name: Lint & Format (Ruff)
     runs-on: ubuntu-latest
 
     steps:
@@ -29,14 +29,71 @@ jobs:
       - name: Check formatting (Ruff)
         run: ruff format --check .
 
-      - name: Lint code (Ruff)
+      - name: Lint & security rules (Ruff)
         run: ruff check .
 
-      - name: Type check (Mypy)
+  mypy:
+    name: Type Check (Mypy)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Mypy
         run: mypy src tests
 
-      - name: Type check (Pyrefly)
+  pyrefly:
+    name: Type Check (Pyrefly)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Pyrefly
         run: pyrefly check
 
-      - name: Run tests with coverage (Pytest)
+  tests:
+    name: Tests & Coverage (Pytest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Pytest with coverage
         run: pytest --cov=matching_engine --cov-report=term-missing --cov-fail-under=80
