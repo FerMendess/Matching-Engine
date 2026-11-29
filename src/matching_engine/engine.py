@@ -1,18 +1,28 @@
 """Core order matching engine implementing price-time priority."""
 
+import logging
 from decimal import Decimal, InvalidOperation
 
 from matching_engine.book import OrderBook
-from matching_engine.models import Order, OrderType, PegReference, Side, Trade
+from matching_engine.exceptions import (
+    InvalidOrderError,
+    NoReferencePriceError,
+    OrderNotFoundError,
+)
+from matching_engine.models import Order, OrderType, PegReference, Side, Trade, format_price
+
+logger = logging.getLogger(__name__)
 
 
 def _to_decimal(value: Decimal | int | str) -> Decimal:
-    if isinstance(value, Decimal):
-        return value
     try:
-        return Decimal(str(value))
+        decimal_value = value if isinstance(value, Decimal) else Decimal(str(value))
     except InvalidOperation as exc:
-        raise ValueError(f"Invalid price value: {value!r}") from exc
+        raise InvalidOrderError(f"Invalid price value: {value!r}") from exc
+
+    if not decimal_value.is_finite():
+        raise InvalidOrderError(f"Price must be a finite number, got {value!r}.")
+    return decimal_value
 
 
 class MatchingEngine:
@@ -52,9 +62,9 @@ class MatchingEngine:
         """Submit a limit order, matching immediately if it crosses the spread."""
         decimal_price = _to_decimal(price)
         if qty <= 0:
-            raise ValueError("Order quantity must be positive.")
+            raise InvalidOrderError("Order quantity must be positive.")
         if decimal_price <= Decimal("0"):
-            raise ValueError("Limit order price must be positive.")
+            raise InvalidOrderError("Limit order price must be positive.")
 
         order = Order(
             order_id=self._allocate_order_id(),
@@ -74,6 +84,13 @@ class MatchingEngine:
 
         if remaining_qty > 0:
             self._book.add_order(order)
+            logger.info(
+                "Resting limit order id=%s side=%s qty=%s price=%s",
+                order.order_id,
+                order.side.value,
+                order.qty,
+                format_price(decimal_price),
+            )
 
         trades.extend(self._reprice_pegged_orders())
         return order, trades
@@ -81,13 +98,20 @@ class MatchingEngine:
     def submit_market(self, side: Side, qty: int) -> list[Trade]:
         """Submit a market order, filling at best available prices until empty."""
         if qty <= 0:
-            raise ValueError("Order quantity must be positive.")
+            raise InvalidOrderError("Order quantity must be positive.")
 
-        _, trades = self._match(
+        remaining_qty, trades = self._match(
             incoming_side=side,
             incoming_qty=qty,
             limit_price=None,
         )
+        if remaining_qty > 0:
+            logger.info(
+                "Market order side=%s unfilled remainder=%s discarded (insufficient liquidity)",
+                side.value,
+                remaining_qty,
+            )
+
         trades.extend(self._reprice_pegged_orders())
         return trades
 
@@ -99,16 +123,24 @@ class MatchingEngine:
     ) -> tuple[Order, list[Trade]]:
         """Submit a pegged order that tracks the best bid or best offer price.
 
-        Raises ValueError if no non-pegged reference order exists on the target side.
+        Raises NoReferencePriceError if no non-pegged reference order exists on the target side.
         If an active pegged order later loses all reference orders, it is automatically
         cancelled so a price-follower never becomes a stale price-setter.
         """
         if qty <= 0:
-            raise ValueError("Order quantity must be positive.")
+            raise InvalidOrderError("Order quantity must be positive.")
 
         ref_price = self._book.best_reference_price(reference)
         if ref_price is None:
-            raise ValueError(f"No reference {reference.value} price available in the order book.")
+            logger.warning(
+                "Rejected peg order ref=%s side=%s qty=%s: no reference price",
+                reference.value,
+                side.value,
+                qty,
+            )
+            raise NoReferencePriceError(
+                f"No reference {reference.value} price available in the order book."
+            )
 
         order = Order(
             order_id=self._allocate_order_id(),
@@ -129,6 +161,14 @@ class MatchingEngine:
 
         if remaining_qty > 0:
             self._book.add_order(order)
+            logger.info(
+                "Resting peg order id=%s ref=%s side=%s qty=%s price=%s",
+                order.order_id,
+                reference.value,
+                order.side.value,
+                order.qty,
+                format_price(ref_price),
+            )
 
         trades.extend(self._reprice_pegged_orders())
         return order, trades
@@ -136,8 +176,12 @@ class MatchingEngine:
     def cancel_order(self, order_id: int) -> Order | None:
         """Cancel a resting order by ID, removing it from the book if present."""
         removed = self._book.remove_order(order_id)
-        if removed is not None:
-            self._reprice_pegged_orders()
+        if removed is None:
+            logger.warning("Cancel ignored: order id=%s not found", order_id)
+            return None
+
+        logger.info("Cancelled order id=%s", order_id)
+        self._reprice_pegged_orders()
         return removed
 
     def amend_order(
@@ -153,26 +197,27 @@ class MatchingEngine:
         Quantity reductions at the same price preserve time priority.
         """
         if new_price is None and new_qty is None:
-            raise ValueError("At least one of new_price or new_qty must be provided.")
+            raise InvalidOrderError("At least one of new_price or new_qty must be provided.")
 
         order = self._book.get_order(order_id)
         if order is None:
-            raise KeyError(f"Order {order_id} not found.")
+            logger.warning("Amend failed: order id=%s not found", order_id)
+            raise OrderNotFoundError(f"Order {order_id} not found.")
         if order.price is None:
-            raise ValueError(f"Order {order_id} has no price and cannot be amended.")
+            raise InvalidOrderError(f"Order {order_id} has no price and cannot be amended.")
         if order.is_pegged and new_price is not None:
-            raise ValueError("Cannot amend price of a pegged order.")
+            raise InvalidOrderError("Cannot amend price of a pegged order.")
 
         target_price = order.price
         if new_price is not None:
             target_price = _to_decimal(new_price)
             if target_price <= Decimal("0"):
-                raise ValueError("Limit order price must be positive.")
+                raise InvalidOrderError("Limit order price must be positive.")
 
         target_qty = order.qty
         if new_qty is not None:
             if new_qty <= 0:
-                raise ValueError("Order quantity must be positive.")
+                raise InvalidOrderError("Order quantity must be positive.")
             target_qty = new_qty
 
         price_changed = target_price != order.price
@@ -180,6 +225,11 @@ class MatchingEngine:
 
         if not price_changed and not qty_increased:
             order.qty = target_qty
+            logger.info(
+                "Amended order id=%s qty=%s (priority preserved)",
+                order.order_id,
+                order.qty,
+            )
             return order, []
 
         self._book.remove_order(order_id)
@@ -195,6 +245,12 @@ class MatchingEngine:
 
         if remaining_qty > 0:
             self._book.add_order(order)
+            logger.info(
+                "Amended order id=%s price=%s qty=%s (re-queued)",
+                order.order_id,
+                format_price(target_price),
+                order.qty,
+            )
 
         trades.extend(self._reprice_pegged_orders())
         return order, trades
@@ -218,6 +274,11 @@ class MatchingEngine:
                 ref_price = self._book.best_reference_price(order.peg_reference)
                 if ref_price is None:
                     self._book.remove_order(order.order_id)
+                    logger.info(
+                        "Auto-cancelled peg order id=%s: no %s reference remaining",
+                        order.order_id,
+                        order.peg_reference.value,
+                    )
                     changed = True
                     continue
                 if order.price == ref_price:
@@ -237,6 +298,12 @@ class MatchingEngine:
 
                 if remaining_qty > 0:
                     self._book.add_order(order)
+                    logger.info(
+                        "Repriced peg order id=%s to price=%s qty=%s",
+                        order.order_id,
+                        format_price(ref_price),
+                        order.qty,
+                    )
 
                 changed = True
 
@@ -280,7 +347,13 @@ class MatchingEngine:
                     self._book.remove_front_order(opposite_side, best_price)
 
             if level_filled > 0:
-                trades.append(Trade(price=best_price, qty=level_filled))
+                trade = Trade(price=best_price, qty=level_filled)
+                trades.append(trade)
+                logger.info(
+                    "Executed trade price=%s qty=%s",
+                    format_price(trade.price),
+                    trade.qty,
+                )
 
         return remaining, trades
 

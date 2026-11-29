@@ -1,10 +1,16 @@
 """Interactive command-line interface for the matching engine."""
 
+import argparse
+import logging
 import sys
+from collections.abc import Sequence
 from typing import TextIO
 
 from matching_engine.engine import MatchingEngine
+from matching_engine.exceptions import CommandParseError, MatchingEngineError
 from matching_engine.models import PegReference, Side, format_price
+
+logger = logging.getLogger(__name__)
 
 HELP_TEXT = """Available commands:
   limit <buy|sell> <price> <qty>           Submit a limit order
@@ -19,25 +25,40 @@ HELP_TEXT = """Available commands:
   exit | quit                              Exit the interactive session"""
 
 
+def configure_logging(level: str = "WARNING", stream: TextIO | None = None) -> None:
+    """Configure package logging to stderr (never polluting stdout command output)."""
+    pkg_logger = logging.getLogger("matching_engine")
+    pkg_logger.setLevel(getattr(logging, level.upper(), logging.WARNING))
+
+    target_stream = stream if stream is not None else sys.stderr
+    handler = logging.StreamHandler(target_stream)
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+
+    pkg_logger.handlers = [handler]
+    pkg_logger.propagate = False
+
+
 def _parse_side(token: str) -> Side:
     try:
         return Side(token.lower())
     except ValueError as exc:
-        raise ValueError(f"Invalid side {token!r}. Expected 'buy' or 'sell'.") from exc
+        raise CommandParseError(f"Invalid side {token!r}. Expected 'buy' or 'sell'.") from exc
 
 
 def _parse_peg_reference(token: str) -> PegReference:
     try:
         return PegReference(token.lower())
     except ValueError as exc:
-        raise ValueError(f"Invalid peg reference {token!r}. Expected 'bid' or 'offer'.") from exc
+        raise CommandParseError(
+            f"Invalid peg reference {token!r}. Expected 'bid' or 'offer'."
+        ) from exc
 
 
 def _parse_int(token: str, field_name: str) -> int:
     try:
         return int(token)
     except ValueError as exc:
-        raise ValueError(f"Invalid {field_name} {token!r}. Expected an integer.") from exc
+        raise CommandParseError(f"Invalid {field_name} {token!r}. Expected an integer.") from exc
 
 
 def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
@@ -56,7 +77,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
 
     if cmd == "limit":
         if len(tokens) != 4:
-            raise ValueError("Usage: limit <buy|sell> <price> <qty>")
+            raise CommandParseError("Usage: limit <buy|sell> <price> <qty>")
         side = _parse_side(tokens[1])
         price = tokens[2]
         qty = _parse_int(tokens[3], "quantity")
@@ -68,7 +89,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
 
     if cmd == "market":
         if len(tokens) != 3:
-            raise ValueError("Usage: market <buy|sell> <qty>")
+            raise CommandParseError("Usage: market <buy|sell> <qty>")
         side = _parse_side(tokens[1])
         qty = _parse_int(tokens[2], "quantity")
         trades = engine.submit_market(side, qty)
@@ -76,7 +97,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
 
     if cmd == "peg":
         if len(tokens) != 4:
-            raise ValueError("Usage: peg <bid|offer> <buy|sell> <qty>")
+            raise CommandParseError("Usage: peg <bid|offer> <buy|sell> <qty>")
         reference = _parse_peg_reference(tokens[1])
         side = _parse_side(tokens[2])
         qty = _parse_int(tokens[3], "quantity")
@@ -92,7 +113,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
         elif len(tokens) == 2:
             id_token = tokens[1]
         else:
-            raise ValueError("Usage: cancel order <order_id>")
+            raise CommandParseError("Usage: cancel order <order_id>")
         order_id = _parse_int(id_token, "order_id")
         removed = engine.cancel_order(order_id)
         return ["Order cancelled"] if removed is not None else ["Order not found"]
@@ -100,7 +121,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
     if cmd == "amend":
         args = tokens[2:] if len(tokens) >= 2 and tokens[1].lower() == "order" else tokens[1:]
         if len(args) != 3:
-            raise ValueError(
+            raise CommandParseError(
                 "Usage: amend <order_id> price <new_price> | "
                 "amend <order_id> qty <new_qty> | amend <order_id> <new_price> <new_qty>"
             )
@@ -124,7 +145,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
             )
         return lines
 
-    raise ValueError(f"Unknown command: {raw_line.strip()!r}. Type 'help' for usage.")
+    raise CommandParseError(f"Unknown command: {raw_line.strip()!r}. Type 'help' for usage.")
 
 
 def run_cli(
@@ -133,18 +154,25 @@ def run_cli(
     engine: MatchingEngine | None = None,
     prompt: str = ">>> ",
 ) -> None:
-    """Run the interactive REPL loop reading commands from input_stream."""
+    """Run the interactive REPL loop with graceful error and interrupt handling."""
     in_stream = input_stream if input_stream is not None else sys.stdin
     out_stream = output_stream if output_stream is not None else sys.stdout
     active_engine = engine if engine is not None else MatchingEngine()
     interactive = in_stream.isatty()
 
     while True:
-        if interactive:
-            out_stream.write(prompt)
-            out_stream.flush()
+        try:
+            if interactive:
+                out_stream.write(prompt)
+                out_stream.flush()
+            line = in_stream.readline()
+        except (KeyboardInterrupt, EOFError):
+            logger.info("CLI session interrupted by user")
+            if interactive:
+                out_stream.write("\n")
+                out_stream.flush()
+            break
 
-        line = in_stream.readline()
         if not line:
             break
 
@@ -156,8 +184,14 @@ def run_cli(
 
         try:
             outputs = execute_command(active_engine, stripped)
-        except (ValueError, KeyError) as exc:
+        except MatchingEngineError as exc:
+            logger.warning("Command failed (%s): %s", stripped, exc)
             out_stream.write(f"Error: {exc}\n")
+            out_stream.flush()
+            continue
+        except Exception:
+            logger.exception("Unexpected error while executing command: %s", stripped)
+            out_stream.write("Error: an unexpected error occurred. Check logs for details.\n")
             out_stream.flush()
             continue
 
@@ -166,6 +200,18 @@ def run_cli(
         out_stream.flush()
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Entrypoint for `python -m matching_engine` and the `matching-engine` script."""
+    parser = argparse.ArgumentParser(
+        prog="matching-engine",
+        description="Interactive single-asset in-memory financial order matching engine.",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="WARNING",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Logging verbosity sent to stderr (default: WARNING).",
+    )
+    parsed = parser.parse_args(argv)
+    configure_logging(level=parsed.log_level)
     run_cli()

@@ -77,7 +77,7 @@ def test_cli_help_empty_lines_and_error_handling() -> None:
     assert "Error: Invalid side 'hold'" in text
     assert "Error: Invalid peg reference 'invalid'" in text
     assert "Error: Invalid order_id 'abc'" in text
-    assert "Error: 'Order 999 not found.'" in text
+    assert "Error: Order 999 not found." in text
 
 
 def test_execute_command_validation_errors() -> None:
