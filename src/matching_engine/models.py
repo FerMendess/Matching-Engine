@@ -25,6 +25,14 @@ class OrderType(StrEnum):
 
     LIMIT = "limit"
     MARKET = "market"
+    PEG = "peg"
+
+
+class PegReference(StrEnum):
+    """Reference side followed by a pegged order."""
+
+    BID = "bid"
+    OFFER = "offer"
 
 
 @dataclass
@@ -37,6 +45,7 @@ class Order:
     qty: int
     price: Decimal | None
     timestamp: int
+    peg_reference: PegReference | None = None
 
     def __post_init__(self) -> None:
         if self.qty <= 0:
@@ -44,8 +53,23 @@ class Order:
         if self.order_type == OrderType.LIMIT:
             if self.price is None or self.price <= Decimal("0"):
                 raise ValueError("Limit order price must be positive.")
-        elif self.price is not None:
-            raise ValueError("Market order must not specify a price.")
+            if self.peg_reference is not None:
+                raise ValueError("Only pegged orders may specify a peg reference.")
+        elif self.order_type == OrderType.PEG:
+            if self.peg_reference is None:
+                raise ValueError("Pegged order must specify a peg reference.")
+            if self.price is None or self.price <= Decimal("0"):
+                raise ValueError("Pegged order price must be positive.")
+        else:
+            if self.price is not None:
+                raise ValueError("Market order must not specify a price.")
+            if self.peg_reference is not None:
+                raise ValueError("Only pegged orders may specify a peg reference.")
+
+    @property
+    def is_pegged(self) -> bool:
+        """Return True if this order is a pegged order."""
+        return self.order_type == OrderType.PEG
 
     def format_created(self) -> str:
         """Format the order creation confirmation message."""

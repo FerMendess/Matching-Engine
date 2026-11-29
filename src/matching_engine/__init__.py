@@ -2,7 +2,7 @@
 
 from matching_engine.book import OrderBook
 from matching_engine.engine import MatchingEngine
-from matching_engine.models import Order, OrderType, Side, Trade, format_price
+from matching_engine.models import Order, OrderType, PegReference, Side, Trade, format_price
 
 __version__ = "0.1.0"
 
@@ -11,6 +11,7 @@ __all__ = [
     "Order",
     "OrderBook",
     "OrderType",
+    "PegReference",
     "Side",
     "Trade",
     "__version__",

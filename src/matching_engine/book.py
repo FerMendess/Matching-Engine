@@ -3,7 +3,7 @@
 from collections import deque
 from decimal import Decimal
 
-from matching_engine.models import Order, Side, format_price
+from matching_engine.models import Order, PegReference, Side, format_price
 
 
 class OrderBook:
@@ -69,6 +69,33 @@ class OrderBook:
         if side == Side.BUY:
             return self.best_offer_price()
         return self.best_bid_price()
+
+    def best_reference_price(self, reference: PegReference) -> Decimal | None:
+        """Return the best non-pegged price on the requested reference side.
+
+        Ignoring pegged orders prevents circular self-reference when the
+        non-pegged reference order is cancelled or filled.
+        """
+        if reference == PegReference.BID:
+            for price in sorted(self._bids, reverse=True):
+                if any(not order.is_pegged for order in self._bids[price]):
+                    return price
+            return None
+
+        for price in sorted(self._offers):
+            if any(not order.is_pegged for order in self._offers[price]):
+                return price
+        return None
+
+    def pegged_orders(self, reference: PegReference | None = None) -> list[Order]:
+        """Return resting pegged orders ordered by arrival timestamp."""
+        orders = [
+            order
+            for order in self._orders_by_id.values()
+            if order.is_pegged and (reference is None or order.peg_reference == reference)
+        ]
+        orders.sort(key=lambda order: order.timestamp)
+        return orders
 
     def orders_at(self, side: Side, price: Decimal) -> deque[Order] | None:
         """Return the FIFO queue of resting orders at a given side and price."""

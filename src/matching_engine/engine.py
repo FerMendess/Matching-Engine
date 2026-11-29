@@ -3,7 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 from matching_engine.book import OrderBook
-from matching_engine.models import Order, OrderType, Side, Trade
+from matching_engine.models import Order, OrderType, PegReference, Side, Trade
 
 
 def _to_decimal(value: Decimal | int | str) -> Decimal:
@@ -75,6 +75,7 @@ class MatchingEngine:
         if remaining_qty > 0:
             self._book.add_order(order)
 
+        trades.extend(self._reprice_pegged_orders())
         return order, trades
 
     def submit_market(self, side: Side, qty: int) -> list[Trade]:
@@ -87,11 +88,57 @@ class MatchingEngine:
             incoming_qty=qty,
             limit_price=None,
         )
+        trades.extend(self._reprice_pegged_orders())
         return trades
+
+    def submit_peg(
+        self,
+        reference: PegReference,
+        side: Side,
+        qty: int,
+    ) -> tuple[Order, list[Trade]]:
+        """Submit a pegged order that tracks the best bid or best offer price.
+
+        Raises ValueError if no non-pegged reference order exists on the target side.
+        If an active pegged order later loses all reference orders, it is automatically
+        cancelled so a price-follower never becomes a stale price-setter.
+        """
+        if qty <= 0:
+            raise ValueError("Order quantity must be positive.")
+
+        ref_price = self._book.best_reference_price(reference)
+        if ref_price is None:
+            raise ValueError(f"No reference {reference.value} price available in the order book.")
+
+        order = Order(
+            order_id=self._allocate_order_id(),
+            side=side,
+            order_type=OrderType.PEG,
+            qty=qty,
+            price=ref_price,
+            timestamp=self._allocate_timestamp(),
+            peg_reference=reference,
+        )
+
+        remaining_qty, trades = self._match(
+            incoming_side=side,
+            incoming_qty=qty,
+            limit_price=ref_price,
+        )
+        order.qty = remaining_qty
+
+        if remaining_qty > 0:
+            self._book.add_order(order)
+
+        trades.extend(self._reprice_pegged_orders())
+        return order, trades
 
     def cancel_order(self, order_id: int) -> Order | None:
         """Cancel a resting order by ID, removing it from the book if present."""
-        return self._book.remove_order(order_id)
+        removed = self._book.remove_order(order_id)
+        if removed is not None:
+            self._reprice_pegged_orders()
+        return removed
 
     def amend_order(
         self,
@@ -113,6 +160,8 @@ class MatchingEngine:
             raise KeyError(f"Order {order_id} not found.")
         if order.price is None:
             raise ValueError(f"Order {order_id} has no price and cannot be amended.")
+        if order.is_pegged and new_price is not None:
+            raise ValueError("Cannot amend price of a pegged order.")
 
         target_price = order.price
         if new_price is not None:
@@ -147,11 +196,54 @@ class MatchingEngine:
         if remaining_qty > 0:
             self._book.add_order(order)
 
+        trades.extend(self._reprice_pegged_orders())
         return order, trades
 
     def format_book(self) -> str:
         """Return a formatted text representation of the current order book."""
         return self._book.format_book()
+
+    def _reprice_pegged_orders(self) -> list[Trade]:
+        """Update resting pegged orders whenever their reference price changes."""
+        all_trades: list[Trade] = []
+
+        while True:
+            changed = False
+            for order in self._book.pegged_orders():
+                if order.peg_reference is None:
+                    continue
+                if self._book.get_order(order.order_id) is None:
+                    continue
+
+                ref_price = self._book.best_reference_price(order.peg_reference)
+                if ref_price is None:
+                    self._book.remove_order(order.order_id)
+                    changed = True
+                    continue
+                if order.price == ref_price:
+                    continue
+
+                self._book.remove_order(order.order_id)
+                order.price = ref_price
+                order.timestamp = self._allocate_timestamp()
+
+                remaining_qty, trades = self._match(
+                    incoming_side=order.side,
+                    incoming_qty=order.qty,
+                    limit_price=ref_price,
+                )
+                order.qty = remaining_qty
+                all_trades.extend(trades)
+
+                if remaining_qty > 0:
+                    self._book.add_order(order)
+
+                changed = True
+
+            if not changed:
+                break
+
+        return all_trades
 
     def _match(
         self,
