@@ -3,7 +3,23 @@ from decimal import Decimal
 import pytest
 
 from matching_engine.book import OrderBook
-from matching_engine.models import Order, OrderType, Side, Trade, format_price
+from matching_engine.models import Order, OrderType, PegReference, Side, Trade, format_price
+
+
+def test_enums_are_case_insensitive() -> None:
+    assert Side("BUY") is Side.BUY
+    assert Side("Sell") is Side.SELL
+    assert OrderType("LIMIT") is OrderType.LIMIT
+    assert OrderType("Market") is OrderType.MARKET
+    assert PegReference("BID") is PegReference.BID
+    assert PegReference("Offer") is PegReference.OFFER
+
+    with pytest.raises(ValueError):
+        Side("hold")
+    with pytest.raises(ValueError):
+        OrderType("stop")
+    with pytest.raises(ValueError):
+        PegReference("mid")
 
 
 def test_format_price_strips_trailing_zeros_without_scientific_notation() -> None:

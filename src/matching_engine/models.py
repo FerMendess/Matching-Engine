@@ -19,6 +19,15 @@ class Side(StrEnum):
     BUY = "buy"
     SELL = "sell"
 
+    @classmethod
+    def _missing_(cls, value: object) -> "Side | None":
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return None
+
 
 class OrderType(StrEnum):
     """Supported order types."""
@@ -27,12 +36,30 @@ class OrderType(StrEnum):
     MARKET = "market"
     PEG = "peg"
 
+    @classmethod
+    def _missing_(cls, value: object) -> "OrderType | None":
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return None
+
 
 class PegReference(StrEnum):
     """Reference side followed by a pegged order."""
 
     BID = "bid"
     OFFER = "offer"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "PegReference | None":
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return None
 
 
 @dataclass

@@ -209,6 +209,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--log-level",
         default="WARNING",
+        type=str.upper,
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help="Logging verbosity sent to stderr (default: WARNING).",
     )

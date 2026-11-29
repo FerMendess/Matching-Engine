@@ -95,3 +95,33 @@ def test_execute_command_validation_errors() -> None:
 
     with pytest.raises(ValueError, match="Usage: amend"):
         execute_command(engine, "amend 1 10")
+
+
+def test_cli_commands_are_case_insensitive() -> None:
+    commands = "\n".join(
+        [
+            "LIMIT BUY 10 200",
+            "Limit Sell 10.5 100",
+            "PEG BID BUY 150",
+            "PRINT BOOK",
+            "AMEND ORDER 1 PRICE 9.98",
+            "Amend 1 Qty 180",
+            "MARKET BUY 50",
+            "CANCEL ORDER 1",
+            "HELP",
+            "QUIT",
+        ]
+    )
+    output = io.StringIO()
+    run_cli(input_stream=io.StringIO(commands), output_stream=output)
+    text = output.getvalue()
+
+    assert "Order created: buy 200 @ 10 1" in text
+    assert "Order created: sell 100 @ 10.5 2" in text
+    assert "Order created: buy 150 @ 10 3" in text
+    assert "Ordens de Compra" in text
+    assert "Order amended: buy 200 @ 9.98 1" in text
+    assert "Order amended: buy 180 @ 9.98 1" in text
+    assert "Trade, price: 10.5, qty: 50" in text
+    assert "Order cancelled" in text
+    assert "Available commands:" in text
