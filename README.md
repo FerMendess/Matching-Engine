@@ -11,6 +11,7 @@ Simple single-asset, in-memory financial order matching engine implemented in Py
 - **Order Amendment**: modify price, quantity, or both while enforcing market-standard priority rules.
 - **Pegged Orders (`peg bid` / `peg offer`)**: dynamically track the best non-pegged bid or offer price in real time.
 - **Interactive CLI**: command-line interface supporting all order book operations (`python -m matching_engine`).
+- **Domain Exceptions, Logging & Fallbacks**: typed exception hierarchy, non-finite price protection (`NaN`/`Infinity`), structured `logging` to `stderr` via `--log-level`, and graceful CLI error/interrupt recovery.
 
 ## Design Decisions
 
@@ -57,6 +58,8 @@ Start the interactive session using either command:
 
 ```bash
 python -m matching_engine
+# or with verbose diagnostic logs on stderr
+python -m matching_engine --log-level INFO
 # or (after `pip install -e .`)
 matching-engine
 ```
@@ -147,17 +150,19 @@ pytest --cov=matching_engine --cov-report=term-missing --cov-fail-under=80
 ├── .github/workflows/ci.yml        # GitHub Actions CI (4 parallel quality & test jobs)
 ├── pyproject.toml                  # Project metadata, dependencies, CLI script, and tool configs
 ├── src/matching_engine/
-│   ├── __init__.py                 # Public package exports
+│   ├── __init__.py                 # Public package exports and NullHandler setup
 │   ├── __main__.py                 # `python -m matching_engine` entrypoint
+│   ├── exceptions.py               # Domain exception hierarchy
 │   ├── models.py                   # Domain types (Side, OrderType, PegReference, Order, Trade)
 │   ├── book.py                     # OrderBook (FIFO price levels, O(1) ID index, book formatter)
-│   ├── engine.py                   # MatchingEngine (limit, market, peg, cancel, amend)
-│   └── cli.py                      # Interactive CLI parser and REPL loop
+│   ├── engine.py                   # MatchingEngine (limit, market, peg, cancel, amend, logging)
+│   └── cli.py                      # Interactive CLI parser, REPL loop, and defensive fallbacks
 └── tests/
     ├── test_smoke.py               # Package smoke test
     ├── test_book.py                # OrderBook and domain model unit tests
     ├── test_engine.py              # Core limit/market matching tests
     ├── test_cancel_amend.py        # Cancel and amend priority tests
     ├── test_pegged.py              # Pegged order tracking and auto-cancel tests
-    └── test_cli.py                 # End-to-end CLI integration tests
+    ├── test_cli.py                 # End-to-end CLI integration tests
+    └── test_observability.py       # Exceptions, NaN/Inf guards, logging, and CLI fallback tests
 ```
