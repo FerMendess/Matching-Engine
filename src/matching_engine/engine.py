@@ -14,9 +14,27 @@ from matching_engine.models import Order, OrderType, PegReference, Side, Trade, 
 logger = logging.getLogger(__name__)
 
 
+def _validate_positive_qty(qty: int) -> None:
+    if isinstance(qty, bool) or qty <= 0:
+        raise InvalidOrderError("Order quantity must be positive.")
+
+
 def _to_decimal(value: Decimal | int | str) -> Decimal:
+    if isinstance(value, bool):
+        raise InvalidOrderError(f"Invalid price value: {value!r}")
+
+    if isinstance(value, str):
+        stripped = value.strip()
+        if "," in stripped:
+            raise InvalidOrderError(
+                f"Invalid price value: {value!r}. Use '.' as the decimal separator (e.g., '10.5')."
+            )
+        raw: Decimal | int | str = stripped
+    else:
+        raw = value
+
     try:
-        decimal_value = value if isinstance(value, Decimal) else Decimal(str(value))
+        decimal_value = raw if isinstance(raw, Decimal) else Decimal(str(raw))
     except InvalidOperation as exc:
         raise InvalidOrderError(f"Invalid price value: {value!r}") from exc
 
@@ -61,8 +79,7 @@ class MatchingEngine:
     ) -> tuple[Order, list[Trade]]:
         """Submit a limit order, matching immediately if it crosses the spread."""
         decimal_price = _to_decimal(price)
-        if qty <= 0:
-            raise InvalidOrderError("Order quantity must be positive.")
+        _validate_positive_qty(qty)
         if decimal_price <= Decimal("0"):
             raise InvalidOrderError("Limit order price must be positive.")
 
@@ -97,8 +114,7 @@ class MatchingEngine:
 
     def submit_market(self, side: Side, qty: int) -> list[Trade]:
         """Submit a market order, filling at best available prices until empty."""
-        if qty <= 0:
-            raise InvalidOrderError("Order quantity must be positive.")
+        _validate_positive_qty(qty)
 
         remaining_qty, trades = self._match(
             incoming_side=side,
@@ -127,8 +143,7 @@ class MatchingEngine:
         If an active pegged order later loses all reference orders, it is automatically
         cancelled so a price-follower never becomes a stale price-setter.
         """
-        if qty <= 0:
-            raise InvalidOrderError("Order quantity must be positive.")
+        _validate_positive_qty(qty)
 
         ref_price = self._book.best_reference_price(reference)
         if ref_price is None:
@@ -216,8 +231,7 @@ class MatchingEngine:
 
         target_qty = order.qty
         if new_qty is not None:
-            if new_qty <= 0:
-                raise InvalidOrderError("Order quantity must be positive.")
+            _validate_positive_qty(new_qty)
             target_qty = new_qty
 
         price_changed = target_price != order.price
@@ -262,8 +276,9 @@ class MatchingEngine:
     def _reprice_pegged_orders(self) -> list[Trade]:
         """Update resting pegged orders whenever their reference price changes."""
         all_trades: list[Trade] = []
+        max_passes = max(len(self._book.pegged_orders()) * 2 + 2, 4)
 
-        while True:
+        for _ in range(max_passes):
             changed = False
             for order in self._book.pegged_orders():
                 if order.peg_reference is None:
@@ -309,6 +324,10 @@ class MatchingEngine:
 
             if not changed:
                 break
+        else:
+            logger.error(
+                "Stopped pegged order repricing after reaching max passes (%s)", max_passes
+            )
 
         return all_trades
 
@@ -332,8 +351,9 @@ class MatchingEngine:
                 break
 
             queue = self._book.orders_at(opposite_side, best_price)
-            if queue is None:
-                break
+            if not queue:
+                self._book.prune_empty_level(opposite_side, best_price)
+                continue
 
             level_filled = 0
             while remaining > 0 and queue:

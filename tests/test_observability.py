@@ -110,3 +110,62 @@ def test_cli_fallback_catches_unexpected_errors_without_crashing_session() -> No
     lines = output.getvalue().splitlines()
     assert lines[0] == "Error: an unexpected error occurred. Check logs for details."
     assert lines[1] == "BOOK_OK"
+
+
+def test_comma_decimal_and_bool_inputs_return_clear_errors() -> None:
+    engine = MatchingEngine()
+
+    with pytest.raises(InvalidOrderError, match=r"Use '\.' as the decimal separator"):
+        engine.submit_limit(Side.BUY, "10,5", 100)
+
+    with pytest.raises(InvalidOrderError, match="quantity"):
+        engine.submit_limit(Side.BUY, "10.5", True)
+
+    with pytest.raises(InvalidOrderError, match="Invalid price"):
+        engine.submit_limit(Side.BUY, True, 100)
+
+
+def test_cli_self_heals_prompt_prefixes_shorthands_and_key_value_amend() -> None:
+    engine = MatchingEngine()
+
+    assert execute_command(engine, ">>> limit buy 10 200") == ["Order created: buy 200 @ 10 1"]
+    assert execute_command(engine, ">> peg bid buy 150") == ["Order created: buy 150 @ 10 2"]
+    assert "200 @ 10" in execute_command(engine, "book")[0]
+    assert "Available commands:" in execute_command(engine, "?")[0]
+
+    assert execute_command(engine, "amend 1 price=9.98 qty=180") == [
+        "Order amended: buy 180 @ 9.98 1"
+    ]
+    with pytest.raises(CommandParseError, match="Invalid amend parameter"):
+        execute_command(engine, "amend 1 foo=10")
+
+
+def test_cli_handles_broken_pipe_and_unicode_decode_error() -> None:
+    bad_input = MagicMock(spec=io.StringIO)
+    bad_input.isatty.return_value = False
+    bad_input.readline.side_effect = [
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte"),
+        "quit\n",
+    ]
+    output = io.StringIO()
+    run_cli(input_stream=bad_input, output_stream=output)
+    assert "Error: invalid text encoding in input." in output.getvalue()
+
+    broken_output = MagicMock(spec=io.StringIO)
+    broken_output.write.side_effect = BrokenPipeError
+    run_cli(input_stream=io.StringIO("help\n"), output_stream=broken_output)
+
+
+def test_book_self_heals_empty_level_during_matching() -> None:
+    from collections import deque
+
+    engine = MatchingEngine()
+    engine.submit_limit(Side.SELL, "11", 100)
+    # Simulate a corrupted empty price level at a better price (10).
+    engine.book._offers[Decimal("10")] = deque()
+
+    trades = engine.submit_market(Side.BUY, 50)
+    assert len(trades) == 1
+    assert trades[0].price == Decimal("11")
+    assert trades[0].qty == 50
+    assert Decimal("10") not in engine.book._offers

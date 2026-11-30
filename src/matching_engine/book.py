@@ -1,5 +1,6 @@
 """In-memory order book with price-time (FIFO) priority."""
 
+import contextlib
 from collections import deque
 from decimal import Decimal
 
@@ -41,10 +42,18 @@ class OrderBook:
         levels = self._levels_for(order.side)
         queue = levels.get(order.price)
         if queue is not None:
-            queue.remove(order)
+            with contextlib.suppress(ValueError):
+                queue.remove(order)
             if not queue:
                 del levels[order.price]
         return order
+
+    def prune_empty_level(self, side: Side, price: Decimal) -> None:
+        """Self-heal by removing a price level if its queue is empty."""
+        levels = self._levels_for(side)
+        queue = levels.get(price)
+        if queue is not None and not queue:
+            del levels[price]
 
     def remove_front_order(self, side: Side, price: Decimal) -> Order:
         """Pop the oldest order at the given side and price level."""

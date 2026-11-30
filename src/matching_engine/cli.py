@@ -61,18 +61,70 @@ def _parse_int(token: str, field_name: str) -> int:
         raise CommandParseError(f"Invalid {field_name} {token!r}. Expected an integer.") from exc
 
 
+def _strip_prompt_prefix(raw_line: str) -> str:
+    """Strip copy-pasted prompt prefixes like `>>> ` or `>> `."""
+    cleaned = raw_line.strip()
+    for prefix in (">>>", ">>"):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix) :].strip()
+    return cleaned
+
+
+def _parse_amend_args(args: list[str]) -> tuple[int, str | None, int | None]:
+    """Parse amend arguments supporting positional and key=value forms."""
+    if not args:
+        raise CommandParseError(
+            "Usage: amend <order_id> price <new_price> | "
+            "amend <order_id> qty <new_qty> | amend <order_id> <new_price> <new_qty>"
+        )
+
+    order_id = _parse_int(args[0], "order_id")
+    rest = args[1:]
+
+    if rest and all("=" in token for token in rest):
+        new_price: str | None = None
+        new_qty: int | None = None
+        for token in rest:
+            key, value = token.split("=", 1)
+            key_lower = key.lower()
+            if key_lower == "price" and value:
+                new_price = value
+            elif key_lower == "qty" and value:
+                new_qty = _parse_int(value, "quantity")
+            else:
+                raise CommandParseError(
+                    f"Invalid amend parameter {token!r}. Expected 'price=<p>' or 'qty=<q>'."
+                )
+        return order_id, new_price, new_qty
+
+    if len(rest) != 2:
+        raise CommandParseError(
+            "Usage: amend <order_id> price <new_price> | "
+            "amend <order_id> qty <new_qty> | amend <order_id> <new_price> <new_qty>"
+        )
+
+    second = rest[0].lower()
+    if second == "price":
+        return order_id, rest[1], None
+    if second == "qty":
+        return order_id, None, _parse_int(rest[1], "quantity")
+    return order_id, rest[0], _parse_int(rest[1], "quantity")
+
+
 def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
     """Parse and execute a single CLI command, returning output lines."""
-    tokens = raw_line.strip().split()
+    tokens = _strip_prompt_prefix(raw_line).split()
     if not tokens:
         return []
 
     cmd = tokens[0].lower()
 
-    if cmd == "help":
+    if cmd in {"help", "?"}:
         return [HELP_TEXT]
 
-    if cmd == "print" and len(tokens) == 2 and tokens[1].lower() == "book":
+    if (cmd == "print" and len(tokens) == 2 and tokens[1].lower() == "book") or (
+        cmd == "book" and len(tokens) == 1
+    ):
         return [engine.format_book()]
 
     if cmd == "limit":
@@ -120,23 +172,8 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
 
     if cmd == "amend":
         args = tokens[2:] if len(tokens) >= 2 and tokens[1].lower() == "order" else tokens[1:]
-        if len(args) != 3:
-            raise CommandParseError(
-                "Usage: amend <order_id> price <new_price> | "
-                "amend <order_id> qty <new_qty> | amend <order_id> <new_price> <new_qty>"
-            )
-        order_id = _parse_int(args[0], "order_id")
-        second = args[1].lower()
-        if second == "price":
-            order, trades = engine.amend_order(order_id, new_price=args[2])
-        elif second == "qty":
-            order, trades = engine.amend_order(order_id, new_qty=_parse_int(args[2], "quantity"))
-        else:
-            order, trades = engine.amend_order(
-                order_id,
-                new_price=args[1],
-                new_qty=_parse_int(args[2], "quantity"),
-            )
+        order_id, new_price, new_qty = _parse_amend_args(args)
+        order, trades = engine.amend_order(order_id, new_price=new_price, new_qty=new_qty)
         lines = [trade.format() for trade in trades]
         if order.qty > 0 and order.price is not None:
             lines.append(
@@ -172,11 +209,19 @@ def run_cli(
                 out_stream.write("\n")
                 out_stream.flush()
             break
+        except UnicodeDecodeError:
+            logger.warning("Skipped undecodable input bytes")
+            out_stream.write("Error: invalid text encoding in input.\n")
+            out_stream.flush()
+            continue
+        except BrokenPipeError:
+            logger.info("Output pipe closed; exiting CLI cleanly")
+            break
 
         if not line:
             break
 
-        stripped = line.strip()
+        stripped = _strip_prompt_prefix(line)
         if not stripped:
             continue
         if stripped.lower() in {"exit", "quit"}:
@@ -195,9 +240,13 @@ def run_cli(
             out_stream.flush()
             continue
 
-        for output in outputs:
-            out_stream.write(f"{output}\n")
-        out_stream.flush()
+        try:
+            for output in outputs:
+                out_stream.write(f"{output}\n")
+            out_stream.flush()
+        except BrokenPipeError:
+            logger.info("Output pipe closed while writing; exiting CLI cleanly")
+            break
 
 
 def main(argv: Sequence[str] | None = None) -> None:
