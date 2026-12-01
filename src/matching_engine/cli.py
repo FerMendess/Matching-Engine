@@ -135,7 +135,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
         qty = _parse_int(tokens[3], "quantity")
         order, trades = engine.submit_limit(side, price, qty)
         lines = [trade.format() for trade in trades]
-        if order.qty > 0:
+        if order.qty > 0 and engine.book.get_order(order.order_id) is not None:
             lines.append(order.format_created())
         return lines
 
@@ -155,7 +155,7 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
         qty = _parse_int(tokens[3], "quantity")
         order, trades = engine.submit_peg(reference, side, qty)
         lines = [trade.format() for trade in trades]
-        if order.qty > 0:
+        if order.qty > 0 and engine.book.get_order(order.order_id) is not None:
             lines.append(order.format_created())
         return lines
 
@@ -175,7 +175,11 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
         order_id, new_price, new_qty = _parse_amend_args(args)
         order, trades = engine.amend_order(order_id, new_price=new_price, new_qty=new_qty)
         lines = [trade.format() for trade in trades]
-        if order.qty > 0 and order.price is not None:
+        if (
+            order.qty > 0
+            and order.price is not None
+            and engine.book.get_order(order.order_id) is not None
+        ):
             lines.append(
                 f"Order amended: {order.side.value} {order.qty} "
                 f"@ {format_price(order.price)} {order.order_id}"
@@ -183,6 +187,18 @@ def execute_command(engine: MatchingEngine, raw_line: str) -> list[str]:
         return lines
 
     raise CommandParseError(f"Unknown command: {raw_line.strip()!r}. Type 'help' for usage.")
+
+
+def _write_lines(out_stream: TextIO, lines: Sequence[str]) -> bool:
+    """Write output lines safely, returning False if the output pipe is closed."""
+    try:
+        for line in lines:
+            out_stream.write(f"{line}\n")
+        out_stream.flush()
+    except BrokenPipeError:
+        logger.info("Output pipe closed while writing; exiting CLI cleanly")
+        return False
+    return True
 
 
 def run_cli(
@@ -206,13 +222,12 @@ def run_cli(
         except (KeyboardInterrupt, EOFError):
             logger.info("CLI session interrupted by user")
             if interactive:
-                out_stream.write("\n")
-                out_stream.flush()
+                _write_lines(out_stream, [""])
             break
         except UnicodeDecodeError:
             logger.warning("Skipped undecodable input bytes")
-            out_stream.write("Error: invalid text encoding in input.\n")
-            out_stream.flush()
+            if not _write_lines(out_stream, ["Error: invalid text encoding in input."]):
+                break
             continue
         except BrokenPipeError:
             logger.info("Output pipe closed; exiting CLI cleanly")
@@ -231,21 +246,19 @@ def run_cli(
             outputs = execute_command(active_engine, stripped)
         except MatchingEngineError as exc:
             logger.warning("Command failed (%s): %s", stripped, exc)
-            out_stream.write(f"Error: {exc}\n")
-            out_stream.flush()
+            if not _write_lines(out_stream, [f"Error: {exc}"]):
+                break
             continue
         except Exception:
             logger.exception("Unexpected error while executing command: %s", stripped)
-            out_stream.write("Error: an unexpected error occurred. Check logs for details.\n")
-            out_stream.flush()
+            if not _write_lines(
+                out_stream,
+                ["Error: an unexpected error occurred. Check logs for details."],
+            ):
+                break
             continue
 
-        try:
-            for output in outputs:
-                out_stream.write(f"{output}\n")
-            out_stream.flush()
-        except BrokenPipeError:
-            logger.info("Output pipe closed while writing; exiting CLI cleanly")
+        if outputs and not _write_lines(out_stream, outputs):
             break
 
 

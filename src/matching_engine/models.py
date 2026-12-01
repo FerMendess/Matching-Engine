@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
+from typing import Self
 
 
 def format_price(price: Decimal) -> str:
@@ -13,14 +14,11 @@ def format_price(price: Decimal) -> str:
     return formatted
 
 
-class Side(StrEnum):
-    """Order side in the order book."""
-
-    BUY = "buy"
-    SELL = "sell"
+class _CaseInsensitiveStrEnum(StrEnum):
+    """StrEnum base class that normalizes string lookups case-insensitively."""
 
     @classmethod
-    def _missing_(cls, value: object) -> "Side | None":
+    def _missing_(cls, value: object) -> Self | None:
         if isinstance(value, str):
             normalized = value.strip().lower()
             for member in cls:
@@ -29,37 +27,26 @@ class Side(StrEnum):
         return None
 
 
-class OrderType(StrEnum):
+class Side(_CaseInsensitiveStrEnum):
+    """Order side in the order book."""
+
+    BUY = "buy"
+    SELL = "sell"
+
+
+class OrderType(_CaseInsensitiveStrEnum):
     """Supported order types."""
 
     LIMIT = "limit"
     MARKET = "market"
     PEG = "peg"
 
-    @classmethod
-    def _missing_(cls, value: object) -> "OrderType | None":
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            for member in cls:
-                if member.value == normalized:
-                    return member
-        return None
 
-
-class PegReference(StrEnum):
+class PegReference(_CaseInsensitiveStrEnum):
     """Reference side followed by a pegged order."""
 
     BID = "bid"
     OFFER = "offer"
-
-    @classmethod
-    def _missing_(cls, value: object) -> "PegReference | None":
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            for member in cls:
-                if member.value == normalized:
-                    return member
-        return None
 
 
 @dataclass
@@ -75,18 +62,18 @@ class Order:
     peg_reference: PegReference | None = None
 
     def __post_init__(self) -> None:
-        if self.qty <= 0:
+        if isinstance(self.qty, bool) or self.qty <= 0:
             raise ValueError("Order quantity must be positive.")
         if self.order_type == OrderType.LIMIT:
-            if self.price is None or self.price <= Decimal("0"):
-                raise ValueError("Limit order price must be positive.")
+            if self.price is None or not self.price.is_finite() or self.price <= Decimal("0"):
+                raise ValueError("Limit order price must be a positive finite number.")
             if self.peg_reference is not None:
                 raise ValueError("Only pegged orders may specify a peg reference.")
         elif self.order_type == OrderType.PEG:
             if self.peg_reference is None:
                 raise ValueError("Pegged order must specify a peg reference.")
-            if self.price is None or self.price <= Decimal("0"):
-                raise ValueError("Pegged order price must be positive.")
+            if self.price is None or not self.price.is_finite() or self.price <= Decimal("0"):
+                raise ValueError("Pegged order price must be a positive finite number.")
         else:
             if self.price is not None:
                 raise ValueError("Market order must not specify a price.")
@@ -116,9 +103,9 @@ class Trade:
     qty: int
 
     def __post_init__(self) -> None:
-        if self.price <= Decimal("0"):
-            raise ValueError("Trade price must be positive.")
-        if self.qty <= 0:
+        if not self.price.is_finite() or self.price <= Decimal("0"):
+            raise ValueError("Trade price must be a positive finite number.")
+        if isinstance(self.qty, bool) or self.qty <= 0:
             raise ValueError("Trade quantity must be positive.")
 
     def format(self) -> str:

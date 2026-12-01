@@ -49,6 +49,17 @@ def test_order_and_trade_validations() -> None:
     with pytest.raises(ValueError, match="quantity"):
         Trade(price=Decimal("10"), qty=0)
 
+    with pytest.raises(ValueError, match="finite"):
+        Order(1, Side.BUY, OrderType.LIMIT, 10, Decimal("NaN"), 1)
+
+    with pytest.raises(ValueError, match="finite"):
+        Order(
+            1, Side.BUY, OrderType.PEG, 10, Decimal("Infinity"), 1, peg_reference=PegReference.BID
+        )
+
+    with pytest.raises(ValueError, match="finite"):
+        Trade(price=Decimal("NaN"), qty=10)
+
 
 def test_book_price_time_priority_and_best_prices() -> None:
     book = OrderBook()

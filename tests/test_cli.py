@@ -125,3 +125,13 @@ def test_cli_commands_are_case_insensitive() -> None:
     assert "Trade, price: 10.5, qty: 50" in text
     assert "Order cancelled" in text
     assert "Available commands:" in text
+
+
+def test_cli_does_not_print_order_created_when_peg_is_auto_cancelled() -> None:
+    engine = MatchingEngine()
+    assert execute_command(engine, "limit sell 10.5 100") == ["Order created: sell 100 @ 10.5 1"]
+
+    # Consumes the only offer (100 @ 10.5); remaining 50 is auto-cancelled because no offer remains.
+    assert execute_command(engine, "peg offer buy 150") == ["Trade, price: 10.5, qty: 100"]
+    assert engine.book.bid_orders() == []
+    assert engine.book.offer_orders() == []
