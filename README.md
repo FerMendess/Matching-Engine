@@ -26,6 +26,20 @@ Simple single-asset, in-memory financial order matching engine implemented in Py
   - Submitting a pegged order with no reference price raises an error; if an active pegged order later loses all reference orders on its reference side, it is **automatically cancelled** so a price-follower never becomes a stale price-setter.
 - **Trade Aggregation per Price Level**: when an aggressive order consumes multiple resting orders at the same price level, the volume is aggregated into a single `Trade` at that price (`Trade, price: <price>, qty: <qty>`).
 
+## Algorithmic Complexity
+
+Using only the Python standard library (insertion-ordered `dict` per price level + lazy-deletion `heapq` heaps + dedicated pegged-order index), where $P$ is the number of active price levels:
+
+| Operation | Complexity | Implementation |
+| :--- | :---: | :--- |
+| Order lookup by ID (`get_order`) | $O(1)$ | Hash table (`_orders_by_id`) |
+| Cancel / remove order (`remove_order`) | $O(1)$ | Insertion-ordered `dict[int, Order]` per price level |
+| Fill oldest order (`remove_front_order`) | $O(1)$ | Front pop on insertion-ordered `dict` |
+| Insert resting order (`add_order`) | $O(1)$ / $O(\log P)$ | $O(1)$ on existing price level; $O(\log P)$ on new level |
+| Best bid / offer (`best_bid_price`, `best_offer_price`) | Amortized $O(1)$ | Lazy-deletion min/max heaps (`heapq`) |
+| Best peg reference (`best_reference_price`) | Amortized $O(1)$ | Per-level non-pegged counters + reference heaps |
+| Pegged repricing when no pegs are active | $O(1)$ | Dedicated `_pegged_by_id` index fast-path |
+
 ## Prerequisites
 
 - Python 3.12+
@@ -154,7 +168,7 @@ pytest --cov=matching_engine --cov-report=term-missing --cov-fail-under=80
 │   ├── __main__.py                 # `python -m matching_engine` entrypoint
 │   ├── exceptions.py               # Domain exception hierarchy
 │   ├── models.py                   # Domain types (Side, OrderType, PegReference, Order, Trade)
-│   ├── book.py                     # OrderBook (FIFO price levels, O(1) ID index, book formatter)
+│   ├── book.py                     # OrderBook (O(1) FIFO levels, lazy-deletion heaps, book formatter)
 │   ├── engine.py                   # MatchingEngine (limit, market, peg, cancel, amend, logging)
 │   └── cli.py                      # Interactive CLI parser, REPL loop, and defensive fallbacks
 └── tests/
@@ -164,5 +178,6 @@ pytest --cov=matching_engine --cov-report=term-missing --cov-fail-under=80
     ├── test_cancel_amend.py        # Cancel and amend priority tests
     ├── test_pegged.py              # Pegged order tracking and auto-cancel tests
     ├── test_cli.py                 # End-to-end CLI integration tests
-    └── test_observability.py       # Exceptions, NaN/Inf guards, logging, and CLI fallback tests
+    ├── test_observability.py       # Exceptions, NaN/Inf guards, logging, and CLI fallback tests
+    └── test_business_scenarios.py  # Multi-step business scenarios and high-volume tests
 ```
