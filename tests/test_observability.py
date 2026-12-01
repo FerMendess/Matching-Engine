@@ -155,14 +155,18 @@ def test_cli_handles_broken_pipe_and_unicode_decode_error() -> None:
     broken_output.write.side_effect = BrokenPipeError
     run_cli(input_stream=io.StringIO("help\n"), output_stream=broken_output)
 
+    # Also verify BrokenPipeError while writing an Error line exits cleanly.
+    run_cli(input_stream=io.StringIO("unknown command\n"), output_stream=broken_output)
+
 
 def test_book_self_heals_empty_level_during_matching() -> None:
-    from collections import deque
+    import heapq
 
     engine = MatchingEngine()
     engine.submit_limit(Side.SELL, "11", 100)
     # Simulate a corrupted empty price level at a better price (10).
-    engine.book._offers[Decimal("10")] = deque()
+    engine.book._offers[Decimal("10")] = {}
+    heapq.heappush(engine.book._offer_heap, Decimal("10"))
 
     trades = engine.submit_market(Side.BUY, 50)
     assert len(trades) == 1

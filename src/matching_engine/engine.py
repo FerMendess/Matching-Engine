@@ -275,6 +275,9 @@ class MatchingEngine:
 
     def _reprice_pegged_orders(self) -> list[Trade]:
         """Update resting pegged orders whenever their reference price changes."""
+        if not self._book.has_pegged_orders():
+            return []
+
         all_trades: list[Trade] = []
         max_passes = max(len(self._book.pegged_orders()) * 2 + 2, 4)
 
@@ -356,8 +359,10 @@ class MatchingEngine:
                 continue
 
             level_filled = 0
-            while remaining > 0 and queue:
-                resting_order = queue[0]
+            while remaining > 0:
+                resting_order = self._book.front_order(opposite_side, best_price)
+                if resting_order is None:
+                    break
                 traded_qty = min(remaining, resting_order.qty)
                 remaining -= traded_qty
                 resting_order.qty -= traded_qty
